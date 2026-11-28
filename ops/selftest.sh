@@ -695,6 +695,24 @@ out=$(LOOM_ALLOW_ANY_CHECKOUT=1 LOOM_REPO="$scratch/other" bash "$ops/dispatch.s
 rm -rf "${out%$'\n'*}" "$LOOM_STATE/${out##*$'\n'}.json"
 pass 'dispatch refuses a foreign checkout; the override is explicit (#54)'
 
+# --- dispatch --base: a ticket that extends a pushed, unmerged branch (#154) ---
+jq -e '.base_ref == "main"' "$(rec "$id1")" >/dev/null || fail 'default dispatch must record base_ref main'
+rel=$(git -C "$repo" rev-parse unrelated)
+git -C "$repo" update-ref refs/remotes/origin/release-x "$rel"
+out=$(bash "$ops/dispatch.sh" "$scratch/consumer.toml" 8 --base release-x) || fail 'dispatch --base refused a pushed branch'
+workb=${out%$'\n'*}; idb=${out##*$'\n'}
+[[ $(git -C "$workb" rev-parse HEAD) == "$rel" ]] || fail 'dispatch --base did not start at the base branch'
+jq -e --arg rel "$rel" '.base_sha == $rel and .base_ref == "release-x"' "$(rec "$idb")" >/dev/null || fail 'dispatch --base record'
+[[ $(< "$workb/WORK.md") == *"origin/release-x"* ]] || fail 'WORK.md must name the base branch'
+rm -rf "$workb" "$LOOM_STATE/$idb.json"
+err=$(bash "$ops/dispatch.sh" "$scratch/consumer.toml" 8 --base unrelated 2>&1) && fail 'a local-only base branch was accepted'
+[[ $err == *'not on origin'* ]] || fail "wrong refusal: $err"
+err=$(bash "$ops/dispatch.sh" "$scratch/consumer.toml" 8 --base 'bad..name' 2>&1) && fail 'an invalid base branch was accepted'
+[[ $err == *'invalid base branch'* ]] || fail "wrong refusal: $err"
+bash "$ops/dispatch.sh" "$scratch/consumer.toml" 8 --base 2>/dev/null && fail 'dispatch --base with no branch was accepted'
+git -C "$repo" update-ref -d refs/remotes/origin/release-x
+pass 'dispatch --base starts at a pushed branch, records it, and refuses local-only or invalid ones (#154)'
+
 # --- workers: a declared cap limits open assignments (bootstrap asks for it) ---
 (
     export LOOM_STATE="$scratch/limit-state"

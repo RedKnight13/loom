@@ -125,6 +125,7 @@ loom_validate() {
           (.kind == "local" or .kind == "orca") and
           (.kind == "local" or (.state | IN("pending", "starting", "running", "settled", "failed_start", "abandoned"))))) and
       ((has("branch") | not) or .branch == null or (.branch | type == "string")) and
+      ((has("base_ref") | not) or (.base_ref | type == "string")) and
       ((has("compute") | not) or .compute == null or (.compute | type == "array" and all(.[]; type == "string"))) and
       ((has("compute_setup") | not) or .compute_setup == null or (.compute_setup | type == "string")) and
       ((has("compute_selector") | not) or .compute_selector == null or (.compute_selector | type == "string")) and

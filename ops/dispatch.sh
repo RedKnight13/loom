@@ -2,10 +2,20 @@
 set -euo pipefail
 # shellcheck source=ops/lib.sh
 source "${BASH_SOURCE[0]%/*}/lib.sh"
-usage='usage: dispatch.sh <consumer.toml> <issue#> [--executor auto|local|orca]'
-want=''
-if [[ $# == 4 && $3 == --executor ]]; then want=$4; set -- "$1" "$2"; fi
-[[ $# == 2 ]] || loom_error "$usage"
+usage='usage: dispatch.sh <consumer.toml> <issue#> [--executor auto|local|orca] [--base BRANCH]'
+want='' base_branch=''
+[[ $# -ge 2 ]] || loom_error "$usage"
+consumer_arg=$1 issue_arg=$2
+shift 2
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --executor) [[ $# -ge 2 && -z $want ]] || loom_error "$usage"; want=$2; shift 2 ;;
+        # A ticket that extends an unmerged branch (gap #154): the worker starts there.
+        --base) [[ $# -ge 2 && -z $base_branch && -n $2 ]] || loom_error "$usage"; base_branch=$2; shift 2 ;;
+        *) loom_error "$usage" ;;
+    esac
+done
+set -- "$consumer_arg" "$issue_arg"
 [[ -z $want || $want =~ ^(auto|local|orca)$ ]] || loom_error "$usage"
 [[ $2 =~ ^[1-9][0-9]*$ ]] || loom_error 'issue must be a positive integer'
 [[ -f $1 ]] || loom_error 'consumer config not found'
@@ -62,7 +72,15 @@ mandate=$(jq -r '.body' <<< "$issue" | loom_mandate)
 short=$(loom_short "$mandate")
 default_branch=$(gh repo view "$repo" --json defaultBranchRef --jq '.defaultBranchRef.name')
 git check-ref-format --branch "$default_branch" >/dev/null || loom_error 'invalid default branch'
-if git -C "$checkout" show-ref --verify --quiet "refs/remotes/origin/$default_branch"; then
+base_ref=$default_branch
+if [[ -n $base_branch ]]; then
+    # Only a pushed branch: verify and Orca start must reach the same commit (gap #154).
+    git check-ref-format --branch "$base_branch" >/dev/null 2>&1 || loom_error "invalid base branch: $base_branch"
+    git -C "$checkout" show-ref --verify --quiet "refs/remotes/origin/$base_branch" ||
+        loom_error "base branch is not on origin: $base_branch (push it, then fetch in the checkout)"
+    base="refs/remotes/origin/$base_branch"
+    base_ref=$base_branch
+elif git -C "$checkout" show-ref --verify --quiet "refs/remotes/origin/$default_branch"; then
     base="refs/remotes/origin/$default_branch"
 elif git -C "$checkout" show-ref --verify --quiet "refs/heads/$default_branch"; then
     base="refs/heads/$default_branch"
@@ -131,7 +149,8 @@ else
     workfile="$LOOM_STATE/$id.WORK.md"
 fi
 {
-    printf '# %s\n\n%s\n\n## Consumer laws\n\n' "$(jq -r '.title' <<< "$issue")" "$mandate"
+    printf '# %s\n\n%s\n\n' "$(jq -r '.title' <<< "$issue")" "$mandate"
+    printf '## Base\n\nYour branch starts at %s on origin/%s.\n\n## Consumer laws\n\n' "$base_sha" "$base_ref"
     jq -r '.laws[] | "- " + .' <<< "$config"
     if [[ $(jq -r '.checks // empty' <<< "$config") ]]; then
         printf '\n## Checks the conductor will run\n\nOn ready, the conductor runs exactly this in a fresh clone of your branch; run it yourself before reporting:\n\n    %s\n' "$(jq -r '.checks' <<< "$config")"
@@ -139,7 +158,7 @@ fi
     printf '\n## How to report\n\nEnd every turn by appending one line to REPORT.md in this directory:\n\n    state: <ready|blocked|failed|waiting> — <one-line fact>\n\nready = a reviewable result is in this directory; blocked = one concrete question; failed = what failed and why; waiting = turn done, nothing owed.\n\nPut logs and other evidence under .loom/ in this directory. Loom keeps that directory out of the commit and copies it into the assignment record. Do not leave logs at the workspace root.\n\nDo not run git add or git commit: leave your changes in the working tree. Loom commits them onto branch %s when you report.\n' "$worker_short"
 } > "$workfile"
 jq -n --argjson ticket "$2" --arg repo "$repo" --arg short "$short" \
-      --arg workdir "$workdir" --arg checkout "$checkout" --arg base "$base_sha" \
+      --arg workdir "$workdir" --arg checkout "$checkout" --arg base "$base_sha" --arg base_ref "$base_ref" \
       --argjson attempt "$attempt" --argjson limit "$(jq '.limit_min // null' <<< "$config")" \
       --argjson checks "$(jq '.checks // null' <<< "$config")" --argjson config_commit "$config_commit" \
       --arg executor "$executor" --arg runtime "$orca_runtime" --arg worker "$worker_short" --arg name "$worker_name" \
@@ -152,7 +171,7 @@ jq -n --argjson ticket "$2" --arg repo "$repo" --arg short "$short" \
       --argjson workers "$(jq '.workers // null' <<< "$config")" \
       --argjson agent "$(jq '.agent // null' <<< "$config")" '
   {ticket: $ticket, repo: $repo, short_name: $short, attempt: $attempt,
-   workdir: $workdir, checkout: $checkout, base_sha: $base,
+   workdir: $workdir, checkout: $checkout, base_sha: $base, base_ref: $base_ref,
    checks: $checks, compute: $compute, compute_setup: $compute_setup,
    compute_selector: $compute_selector, model: $model, effort: $effort,
    start_timeout_ms: $timeout, workers: $workers, agent: $agent, config_commit: $config_commit, limit_min: $limit, worker_pid: null, worker_start: null,
