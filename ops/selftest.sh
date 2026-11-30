@@ -159,6 +159,47 @@ STUB
         fail 'release for a different worker freed the slot'
     fi
     LOOM_ORCA="$scratch/bin/release-fixture" FIXTURE_RELEASE=already_released bash "$ops/orca.sh" release fixture-task.1 >/dev/null
+    # Owner discard frees an unsealed retained assignment only with fresh,
+    # complete Orca absence proof and an exact confirmed release receipt.
+    jq '.seal_failed = true | del(.collected_sha) |
+        .executor = {kind:"orca",state:"settled",kept_open:true,dispatch:"kept"}' "$record" > "$scratch/unsealed"
+    mv "$scratch/unsealed" "$record"
+    printf 'unsealed work\n' > "$worker/unsealed"
+    bash "$ops/collect.sh" fixture-task.1 >/dev/null 2>&1 && fail 'unsealed changes collected'
+    bash "$ops/loom" release fixture-task.1 >/dev/null 2>&1 && fail 'uncollected assignment released'
+    bash "$ops/loom" status | jq -e '.items | tostring | contains("loom discard fixture-task.1")' >/dev/null || fail 'owner discard not surfaced'
+    cat > "$scratch/bin/discard-fixture" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 == terminal && $2 == list && $3 == --worktree && $4 == path:* && $5 == --json ]]; then
+    case $FIXTURE_TERMINALS in
+        present) echo '{"ok":true,"result":{"terminals":[{"connected":false}],"totalCount":1,"truncated":false}}' ;;
+        truncated) echo '{"ok":true,"result":{"terminals":[],"totalCount":0,"truncated":true}}' ;;
+        malformed) echo '{}' ;;
+        transport) exit 1 ;;
+        absent) echo '{"ok":true,"result":{"terminals":[],"totalCount":0,"truncated":false}}' ;;
+    esac
+else
+    [[ $1 == orchestration && $2 == worker-release && $4 == kept ]] || exit 1
+    jq -nc --arg d "${FIXTURE_DISPATCH:-kept}" --arg s "${FIXTURE_RELEASE:-released}" '{ok:true,result:{dispatchId:$d,state:$s}}'
+fi
+STUB
+    chmod +x "$scratch/bin/discard-fixture"
+    cp "$record" "$scratch/before-discard"
+    for mode in present truncated malformed transport; do
+        if LOOM_ORCA="$scratch/bin/discard-fixture" FIXTURE_TERMINALS=$mode bash "$ops/loom" discard fixture-task.1 >/dev/null 2>&1; then
+            fail "discard accepted unsafe terminal proof: $mode"
+        fi
+        cmp -s "$record" "$scratch/before-discard" || fail 'refused discard changed assignment'
+    done
+    for mode in retained release_pending; do
+        if LOOM_ORCA="$scratch/bin/discard-fixture" FIXTURE_TERMINALS=absent FIXTURE_RELEASE=$mode bash "$ops/loom" discard fixture-task.1 >/dev/null 2>&1; then
+            fail 'discard accepted unconfirmed release'
+        fi
+        jq -e '.executor.released != true and .executor.discarded == null' "$record" >/dev/null
+    done
+    LOOM_ORCA="$scratch/bin/discard-fixture" FIXTURE_TERMINALS=absent bash "$ops/loom" discard fixture-task.1 | jq -e '.ok and .state == "discarded"' >/dev/null
+    jq -e '.seal_failed == true and .collected_sha == null and .executor.released == true and .executor.discarded.dispatch == "kept"' "$record" >/dev/null || fail 'discard lost unsealed disposition'
+    [[ $(cat "$worker/unsealed") == 'unsealed work' ]] || fail 'discard destroyed workspace changes'
     bash "$ops/dispatch.sh" ../.loom-instance/consumer.toml 8 >/dev/null || fail 'released worker still counted'
     other="$scratch/tree A"
     [[ $(jq -r .branch "$other/.loom-instance/state/fixture-task.1.json") != "$branch" ]] || fail 'shared collection branch'

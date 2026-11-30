@@ -37,7 +37,7 @@ scripts under `ops/` remain the mechanism; `ops/loom` is the contract.
 
 | Script | Guarantee |
 | --- | --- |
-| `loom <verb> …` | The call. One JSON object on stdout, exit 0 iff `ok`. `version`, `accept`, `ignore`, `dispatch`, `launch`, `start`, `harvest`, `stop`, `release`, `watch`, `status`, `verify` (`--on HOST`), `collect`, `report`, `ack`, `detect`, `compute`, `capacity`, `hosts`, `show`, `read`, `abandon`, `keep-open`, `list`, `request`, `peek`, `inbox`, `send`, `ask`, `reply`, `gate`, `task`, `run`, `reference`, `worktree`, `repo`, `base-ref`, `automation`. See the specs. |
+| `loom <verb> …` | The call. One JSON object on stdout, exit 0 iff `ok`. `version`, `accept`, `ignore`, `dispatch`, `launch`, `start`, `harvest`, `stop`, `release`, `discard`, `watch`, `status`, `verify` (`--on HOST`), `collect`, `report`, `ack`, `detect`, `compute`, `capacity`, `hosts`, `show`, `read`, `abandon`, `keep-open`, `list`, `request`, `peek`, `inbox`, `send`, `ask`, `reply`, `gate`, `task`, `run`, `reference`, `worktree`, `repo`, `base-ref`, `automation`. See the specs. |
 | `ack.sh <id> "<why>"` | A person has dealt with this assignment: sets `.acked` once, refuses a live worker. Status drops the report row; history stays. |
 | `ticket.sh <consumer.toml> --short … --title … --scope … --out … --done … [--label NAME]… [--no-default-label]` | Renders the Mandate exactly from the template, proves dispatch's own parser accepts it, opens the issue with its labels. `loom-ready` is added by default when the repo has that label (#38). Ticket text is literal, never evaluated. `--dry-run` prints the body. |
 | `dispatch.sh <consumer.toml> <issue#>` | Reads the issue's Mandate via `gh`; reserves the ticket at dispatch and refuses another open assignment, including one not yet launched. Creates a **private clone** in the configured worker pool (own `.git`, **no remote**, so it can commit but cannot push), on a task branch at the default branch, with the consumer's git identity. Writes `WORK.md` (mandate + laws + how to report), excluded from git. Records the assignment. |
@@ -48,6 +48,13 @@ scripts under `ops/` remain the mechanism; `ops/loom` is the contract.
 | `verify.sh <id> [--baseline]` | Runs the consumer's `checks` in a **fresh clone** the worker never touched — at the base (`--baseline`) or at the ticket branch tip. After collect, uses the current consumer branch tip; before collect, uses the worker branch. Records every run and its full SHA; a branch run records a conductor report (`ready` = verified, `failed` = checks failed or branch moved). Exit 126/127 is reported as **could not run**, never as a test failure. |
 | `collect.sh <id>` | Fetches the ticket branch from the worker clone, prints commits over the recorded base, and records `.collected_sha`. Refuses conflicting destination changes and branches checked out in consumer worktrees. A shared Orca branch already present is observed without moving it. Follow-up collection retains the previous SHA as its compare-and-swap baseline. Never pushes. |
 | `report.sh <id> <state> "<fact>"` | Conductor-side manual report (e.g. recording a review verdict). |
+
+For a settled Orca assignment whose work could not be sealed, the owner can run
+`loom discard <id>` after closing its workspace terminals. Discard requires a
+fresh, complete empty Orca terminal list and a confirmed dispatch release; it
+records the owner's disposition and frees the worker slot. It preserves the
+workspace files and the seal failure, without collecting or approving the work.
+`loom status` surfaces this option for retained, uncollected assignments.
 
 After rebasing or otherwise moving a collected branch, run `loom verify <id>`
 again before merging. It checks and reports the current tip, leaving
