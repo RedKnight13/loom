@@ -256,6 +256,8 @@ run lib.sh 's/A-Za-z?/A-Za-z/' "Darwin indeterminate state rejects process snaps
 run lib.sh 's/\[\[ $(loom_legacy_status "$file") == settled \]\]/true/' "harvest skips positive settlement" msettle2
 run lib.sh 's/if \[\[ $group == 1 \]\]/if [[ $group != 0 ]]/' "uncertain group scan proves settlement" msettle3
 
+run orca.sh '/child=$(jq --arg p "$dispatch"/s/.*/            :/' "reconcile ignores delivered send ancestry" msend-ancestry
+
 # Native execution and durable state require Linux primitives.
 if [[ $(uname -s) == Linux ]]; then
 run workflow.sh '/read -r -t "$gate_timeout" permit/c\

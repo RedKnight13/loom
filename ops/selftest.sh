@@ -1269,7 +1269,27 @@ EOF
     mv "$scratch/wrong-placement" "$(rec "$ido")"
     bash "$ops/loom" send "$ido" --subject continue >/dev/null 2>&1 && fail 'continuation fell back to a local worker'
     cp "$scratch/before-placement" "$(rec "$ido")"
-    ORCA_SEND_RECEIPT="$scratch/send.receipt" bash "$ops/loom" send "disp-$ido" --subject continue --body review > "$scratch/send.out" || fail 'follow-up send failed'
+    # Orca delivered the child, but its sealed worker-show record lacks ancestry.
+    jq 'del(.result.dispatch.followUpOf)' "$GH_STATE/view-follow-one" > "$scratch/no-parent"
+    cp "$scratch/no-parent" "$GH_STATE/view-follow-one"
+    # Fail the immediate observation after delivery, leaving a durable pending send.
+    ORCA_SHOW_EXIT=1 ORCA_SEND_RECEIPT="$scratch/send.receipt" bash "$ops/loom" send "disp-$ido" --subject continue --body review > "$scratch/send.out" 2>&1 && fail 'unobserved follow-up send accepted'
+    jq -e '.executor.continuation_pending == true' "$(rec "$ido")" >/dev/null || fail 'delivered send lost fence'
+    saved_send=$(jq -r '.executor.send_receipt' "$(rec "$ido")")
+    cp "$LOOM_STATE/$saved_send" "$scratch/delivered-send"
+    cp "$(rec "$ido")" "$scratch/pending-send-record"
+    for mode in parent child ok; do
+        case $mode in
+            parent) jq '.result.followUpOf = "unrelated"' "$scratch/delivered-send" ;;
+            child) jq '.result.dispatchId = "unrelated"' "$scratch/delivered-send" ;;
+            ok) jq '.ok = false' "$scratch/delivered-send" ;;
+        esac > "$LOOM_STATE/$saved_send"
+        bash "$ops/loom" reconcile "$ido" --dispatch follow-one >/dev/null 2>&1 && fail "receipt recovery accepted wrong $mode"
+        cmp -s "$(rec "$ido")" "$scratch/pending-send-record" || fail 'rejected receipt recovery changed assignment'
+    done
+    cp "$scratch/delivered-send" "$LOOM_STATE/$saved_send"
+    bash "$ops/loom" reconcile "$ido" --dispatch follow-one >/dev/null || fail 'receipt ancestry recovery failed'
+    cmp -s "$scratch/no-parent" "$GH_STATE/view-follow-one" || fail 'recovery rewrote sealed worker record'
     grep -q -- "--to dispatch:disp-$ido" "$GH_STATE/send.args" || fail 'send used assignment id as dispatch'
     jq -e '.executor.dispatch == "follow-one" and .executor.task == "task-follow-one" and .executor.state == "running" and
         .report_offset == 1 and .collected_sha == null and .executor.released == null and (.reports | length) == 2' "$(rec "$ido")" >/dev/null || fail "follow-up not tracked or old completion reused: $(jq -c . "$(rec "$ido")")"

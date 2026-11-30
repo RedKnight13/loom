@@ -582,6 +582,19 @@ reconcile)
         printf '%s already tracks dispatch %s\n' "$id" "$next"
         exit 0
     fi
+    # Delivery receipts preserve ancestry even when worker-show omits it.
+    # Only the pending send's exact child/parent pair may repair this link;
+    # all task, run and workspace validation below still uses worker-show.
+    send_receipt=$(jq -r '.executor.send_receipt // empty' "$file")
+    if [[ $(jq -r '.executor.continuation_pending // false' "$file") == true &&
+          $send_receipt == "$id.orca-send.receipt"* && $send_receipt != */* &&
+          -f $LOOM_STATE/$send_receipt && ! -L $LOOM_STATE/$send_receipt ]]; then
+        if jq -e --arg d "$next" --arg p "$dispatch" '
+            .ok == true and .result.dispatchId == $d and .result.followUpOf == $p
+        ' "$LOOM_STATE/$send_receipt" >/dev/null 2>&1; then
+            child=$(jq --arg p "$dispatch" '.parent = $p' <<< "$child")
+        fi
+    fi
     original=$child
     seen=" $next "
     for ((depth=0; depth<16; depth++)); do
