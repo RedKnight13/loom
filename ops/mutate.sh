@@ -129,6 +129,7 @@ run lib.sh '/^loom_retained_worker() {/a\
 ' "retained Orca worker loses its reservation" mworktree3
 run dispatch.sh 's/ || loom_retained_worker "$file"//' "worker cap ignores retained Orca terminals" mworktree4
 run orca.sh 's/released|already_released)/released|already_released|release_pending)/' "accepted pending release frees a worker slot" mworktree5
+run orca.sh 's/(.result.terminals | type == "array" and length == 0)/(.result.terminals | type == "array")/; s/.result.totalCount == 0/true/' "discard ignores a visible disconnected terminal" mworktree-discard
 run watchdog.sh 's/kill -KILL -- "-$pid" 2>\/dev\/null || //' "no process-group kill" m1
 run lib.sh 's/\[\[ $now == "$identity" \]\]/true/' "no guard identity check" m2
 run lib.sh 's/tail -n +"$((offset + 1))"/cat/' "report_offset ignored" m3

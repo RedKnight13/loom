@@ -11,6 +11,7 @@
 #                                   REPORT.md, commit, settle
 #   orca.sh stop <id>               worker-stop; settle only on a confirmed stop
 #   orca.sh release <id>            worker-release after collect
+#   orca.sh discard <id>            owner drops uncollected work after terminals are gone
 #   orca.sh show <id>               worker-show: is the dispatch settled?
 #   orca.sh read <id>               worker-read into the evidence directory
 #   orca.sh abandon <id>            worker-abandon; fencing, not a stop
@@ -40,7 +41,7 @@
 set -euo pipefail
 # shellcheck source=ops/lib.sh
 source "${BASH_SOURCE[0]%/*}/lib.sh"
-usage='usage: orca.sh detect | hosts | start <id> [--agent A] | reconcile <id> --dispatch D | harvest <id> | stop <id> | release <id> | show <id> | read <id> | abandon <id> | keep-open <id> | list [--run R] | request <request-id> | peek | inbox | send <id> --subject S [--body B] | ask <id> --question Q | reply --id M --body B | gate create|resolve|list | task create|update | run create|use|current|show|list | reference add|find|list | worktree rm|ps|list | repo | base-ref <ref> | automation create|list|run|remove'
+usage='usage: orca.sh detect | hosts | start <id> [--agent A] | reconcile <id> --dispatch D | harvest <id> | stop <id> | release <id> | discard <id> | show <id> | read <id> | abandon <id> | keep-open <id> | list [--run R] | request <request-id> | peek | inbox | send <id> --subject S [--body B] | ask <id> --question Q | reply --id M --body B | gate create|resolve|list | task create|update | run create|use|current|show|list | reference add|find|list | worktree rm|ps|list | repo | base-ref <ref> | automation create|list|run|remove'
 [[ $# -ge 1 ]] || loom_error "$usage"
 cmd=$1
 shift
@@ -142,7 +143,7 @@ adopt_followup() {  # file, child-view, receipt, report boundary
       .executor.state = "running" | .executor.followup_receipt = $receipt |
       .report_offset = $offset | .launched_at = (now | todateiso8601) |
       .previous_collected_sha = (.collected_sha // .previous_collected_sha) |
-      del(.executor.terminal_state, .executor.settled_at, .executor.released, .executor.released_at, .collected_sha, .acked)
+      del(.executor.terminal_state, .executor.settled_at, .executor.released, .executor.released_at, .executor.discarded, .collected_sha, .acked)
     ' --argjson v "$view" --arg archive "${archive##*/}" --arg receipt "${receipt##*/}" --argjson offset "$boundary"
 }
 
@@ -721,7 +722,7 @@ automation)
     esac
     ;;
 
-release)
+release|discard)
     [[ $# == 1 ]] || loom_error "$usage"
     id=$1
     loom_id "$id"
@@ -731,7 +732,23 @@ release)
     [[ $(loom_executor "$file") == orca ]] || loom_error "$id is not an Orca assignment"
     [[ $(jq -r '.executor.continuation_pending // false' "$file") == false ]] || loom_error 'send outcome unresolved; reconcile before release'
     [[ $(jq -r '.executor.state' "$file") == settled ]] || loom_error "$id is not settled; release after harvest or a confirmed stop"
-    [[ $(jq -r '.collected_sha // empty' "$file") =~ ^[0-9a-f]{40}$ ]] || jq -e '.executor.stopped_dispatch != null and .executor.stopped_dispatch == .executor.dispatch' "$file" >/dev/null || loom_error "$id branch is not collected; release after collect"
+    absence=''
+    if [[ $cmd == release ]]; then
+        [[ $(jq -r '.collected_sha // empty' "$file") =~ ^[0-9a-f]{40}$ ]] || jq -e '.executor.stopped_dispatch != null and .executor.stopped_dispatch == .executor.dispatch' "$file" >/dev/null || loom_error "$id branch is not collected; release after collect"
+    else
+        # Explicit owner disposition, never inferred by collect or harvest.
+        # Refuse even idle/disconnected terminals: any pane still visible in
+        # this workspace keeps its reservation. An unavailable or partial list
+        # is not absence proof. Preserve the workspace and all unsealed files.
+        workdir=$(jq -er '.workdir | select(type == "string" and length > 0)' "$file")
+        absence=$(new_receipt discard-terminals)
+        loom_orca terminal list --worktree "path:$workdir" --json > "$absence" 2>&1 ||
+            loom_error "cannot inspect workspace terminals; see ${absence##*/}"
+        jq -e '.ok == true and .result.truncated == false and
+            (.result.terminals | type == "array" and length == 0) and
+            .result.totalCount == 0' "$absence" >/dev/null ||
+            loom_error 'discard requires a complete empty Orca terminal list'
+    fi
     [[ $(jq -r '.executor.released // false' "$file") == false ]] || loom_error "$id already released"
     dispatch=$(jq -r '.executor.dispatch // empty' "$file")
     [[ -n $dispatch ]] || loom_error "$id has no Orca dispatch to release"
@@ -753,7 +770,9 @@ release)
         *) loom_error "$id release outcome is unconfirmed; see ${receipt##*/}" ;;
     esac
     # shellcheck disable=SC2016
-    loom_write "$file" '.executor.released = true | .executor.terminal_state = "released" | .executor.release_receipt = $r' --arg r "${receipt##*/}"
+    loom_write "$file" '.executor.released = true | .executor.terminal_state = "released" | .executor.release_receipt = $r |
+        if $cmd == "discard" then .executor.discarded = {dispatch: .executor.dispatch, at: (now | todateiso8601), terminal_receipt: $absence} else . end' \
+        --arg r "${receipt##*/}" --arg cmd "$cmd" --arg absence "${absence##*/}"
     loom_unlock
     printf '%s released via orca (dispatch %s)\n' "$id" "$dispatch"
     ;;

@@ -13,7 +13,7 @@ exec 3>&1
 cmd=${1:-}
 shift || true
 
-usage='usage: loom version | accept --consumer FILE --short NAME --title T --scope S --out O --done D [--label L]… | ignore --consumer FILE --short NAME --reason TEXT | dispatch --consumer FILE --issue N [--executor auto|local|orca] [--base BRANCH] | launch ID -- CMD... | start ID [--agent NAME] | reconcile ID --dispatch D | harvest ID | stop ID | abandon ID | keep-open ID | release ID | show ID | read ID | list [--run R] | request ID | peek | inbox | send ID --subject S [--body B] | ask ID --question Q | reply --id M --body B | gate create|resolve|list | task create|update | run create|use|current|show|list | reference add|find|list | worktree rm|ps|list | repo --path P | base-ref REF | automation create|list|run|remove | watch --until ID|all [--every SEC] [--limit-min N] | status | verify ID [--baseline] [--on HOST] | collect ID | report ID STATE FACT | ack ID FACT | detect | compute --consumer FILE | calibrate --consumer FILE [--check] | capacity | hosts'
+usage='usage: loom version | accept --consumer FILE --short NAME --title T --scope S --out O --done D [--label L]… | ignore --consumer FILE --short NAME --reason TEXT | dispatch --consumer FILE --issue N [--executor auto|local|orca] [--base BRANCH] | launch ID -- CMD... | start ID [--agent NAME] | reconcile ID --dispatch D | harvest ID | stop ID | abandon ID | keep-open ID | release ID | discard ID | show ID | read ID | list [--run R] | request ID | peek | inbox | send ID --subject S [--body B] | ask ID --question Q | reply --id M --body B | gate create|resolve|list | task create|update | run create|use|current|show|list | reference add|find|list | worktree rm|ps|list | repo --path P | base-ref REF | automation create|list|run|remove | watch --until ID|all [--every SEC] [--limit-min N] | status | verify ID [--baseline] [--on HOST] | collect ID | report ID STATE FACT | ack ID FACT | detect | compute --consumer FILE | calibrate --consumer FILE [--check] | capacity | hosts'
 
 emit() {  # emit <ok:true|false> <state> <fact> [id] [ticket] [items-json] [actions-json] [exit]
     local ok=$1 state=$2 fact=$3 id=${4:-} ticket=${5:-} items=${6:-[]} actions=${7:-[]} code=${8:-}
@@ -219,7 +219,7 @@ case $cmd in
         out=$(run_out bash "$ops/orca.sh" start "$id" ${agent_args[@]+"${agent_args[@]}"})
         emit true started "$out" "$id"
         ;;
-    harvest|stop|release|collect|ack)
+    harvest|stop|release|discard|collect|ack)
         need_id "$@"
         id=$1
         shift
@@ -227,6 +227,7 @@ case $cmd in
             harvest) out=$(run_out bash "$ops/orca.sh" harvest "$id"); emit true harvested "$out" "$id" ;;
             stop) out=$(run_out bash "$ops/orca.sh" stop "$id"); emit true stopped "$out" "$id" ;;
             release) out=$(run_out bash "$ops/orca.sh" release "$id"); emit true released "$out" "$id" ;;
+            discard) out=$(run_out bash "$ops/orca.sh" discard "$id"); emit true discarded "$out" "$id" ;;
             collect) out=$(run_out bash "$ops/collect.sh" "$id"); emit true collected "$out" "$id" ;;
             ack)
                 [[ $# == 1 && -n $1 ]] || emit false failed "$usage" "$id" "" "[]" "[]" 2
