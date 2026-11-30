@@ -11,7 +11,7 @@
 # LOOM_MUTATE_JOBS caps parallel mutants (default: CPU count). Exit 0 = every
 # mutant caught; 1 = a mutant survived, did not apply, or was not valid bash;
 # 2 = the harness itself is broken (the unmutated copy fails its selftest).
-set -u
+set -uo pipefail
 if [[ ${LOOM_MUTATE_CALIBRATION_ONLY:-0} == 1 ]]; then
     export LOOM_SELFTEST_CALIBRATION_ONLY=1
 fi
@@ -20,43 +20,56 @@ if [[ ${LOOM_MUTATE_PREFIX:-} == mworktree* ]]; then
 fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
-if [[ ${1:-} == --on ]]; then
-    [[ $# == 2 && $2 =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]] || { echo 'usage: mutate.sh [--on HOST]' >&2; exit 2; }
-    # Ship the tracked tree; run there; clean up; the remote exit is ours.
-    # shellcheck disable=SC2029  # expands on the host on purpose
-    # COPYFILE_DISABLE / --no-xattrs: no macOS metadata in the shipped tree.
-    git ls-files -z | COPYFILE_DISABLE=1 xargs -0 tar --no-xattrs -czf - | "${LOOM_SSH:-ssh}" -o BatchMode=yes -o ConnectTimeout=5 "$2" \
-        'd=$(mktemp -d); trap "rm -rf \"$d\"" EXIT; cd "$d" && tar xzf - && echo "== mutants on $(hostname)" && bash ops/mutate.sh'
-    exit $?
-fi
-
-base=$(mktemp -d "${TMPDIR:-/tmp}/loom-mutants.XXXXXX")
-# Calibration refuses symlink ancestors; on macOS TMPDIR is /var/... and /var
-# is a symlink to /private/var, so copy into the resolved path.
-base=$(cd "$base" && pwd -P)
-trap 'rm -rf "$base"' EXIT
-jobs_max=${LOOM_MUTATE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
-order=()
-
-# Each mutant gets the whole tracked tree (ops/loom reads ../VERSION), not just ops/.
-# A shipped tree (--on HOST) has no .git: then every file present is the tree.
+# The same manifest feeds remote shipping and local copies. A shipped tree has
+# no Git metadata, so enumerate its files instead of requiring a checkout.
 tree_files() {
-    local source
-    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    local source scratch_path=${base:-}
+    if [[ $(git rev-parse --show-toplevel 2>/dev/null) == "$(pwd -P)" ]]; then
         git ls-files -z
-        # Include the new source before Loom harvests it.
         for source in ops/calibrate.sh templates/LOOM_SESSION.md tests/legacy/settlement.sh tests/legacy/README.md tests/review/review-legacy.sh; do
             if [[ -f $source ]] && ! git ls-files --error-unmatch "$source" >/dev/null 2>&1; then
                 printf '%s\0' "$source"
             fi
         done
-    else find . -type f ! -path './.git/*' -print0; fi
+    else
+        find . -type d \( -name .git -o -path './.loom' -o -path "./${scratch_path#"$(pwd -P)/"}" \) -prune -o -type f -print0
+    fi
 }
-copy_tree() { mkdir -p "$1" && tree_files | xargs -0 tar cf - | (cd "$1" && tar xf -); }
+
+if [[ ${1:-} == --on ]]; then
+    [[ $# == 2 && $2 =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]] || { echo 'usage: mutate.sh [--on HOST]' >&2; exit 2; }
+    # Quote values for the remote login shell; SSH does not preserve argv.
+    remote_env=''
+    for key in LOOM_MUTATE_PREFIX LOOM_MUTATE_JOBS LOOM_MUTATE_LEGACY_ONLY LOOM_MUTATE_CALIBRATION_ONLY TMPDIR; do
+        if [[ ${!key+x} ]]; then
+            value=${!key}
+            value=${value//\'/\'\\\'\'}
+            remote_env+="export $key='$value'; "
+        fi
+    done
+    # A supplied TMPDIR must exist on the remote host too.
+    remote_run='d=$(mktemp -d) || exit 2; trap '\''rm -rf "$d"'\'' EXIT; cd "$d" && tar xzf - && bash ops/mutate.sh'
+    tree_files | COPYFILE_DISABLE=1 xargs -0 tar --no-xattrs -czf - | "${LOOM_SSH:-ssh}" -o BatchMode=yes -o ConnectTimeout=5 "$2" "$remote_env$remote_run"
+    exit $?
+fi
+
+base=$(mktemp -d "${TMPDIR:-/tmp}/loom-mutants.XXXXXX") || exit 2
+# Calibration refuses symlink ancestors; on macOS TMPDIR is /var/... and /var
+# is a symlink to /private/var, so copy into the resolved path.
+base=$(cd "$base" && pwd -P)
+trap 'rm -rf "$base"' EXIT
+jobs_max=${LOOM_MUTATE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
+[[ $jobs_max =~ ^[1-9][0-9]*$ ]] || { echo 'HARNESS BROKEN: LOOM_MUTATE_JOBS must be a positive integer' >&2; exit 2; }
+# Freeze the source list before any copies or logs are created under TMPDIR.
+tree_files > "$base/files" || exit 2
+order=()
+
+copy_tree() { mkdir -p "$1" && xargs -0 tar cf - < "$base/files" | (cd "$1" && tar xf -); }
 
 # Focused legacy tests also run for their mutants in the combined matrix.
-mutation_test() {  # <tree> <mutant-id>, empty id selects the control
+mutation_test() (  # <tree> <mutant-id>, empty id selects the control
     local tree=$1 name=${2:-}
+    cd "$tree" || return 2
     case $name in
         mworktree*) LOOM_SELFTEST_WORKTREE_ONLY=1 bash "$tree/ops/selftest.sh" ;;
         mreview-native-check-start) bash "$tree/tests/review/review-check-start.sh" ;;
@@ -79,18 +92,22 @@ mutation_test() {  # <tree> <mutant-id>, empty id selects the control
                 bash "$tree/tests/review/review-legacy.sh" && bash "$tree/tests/legacy/settlement.sh"
             else
                 bash "$tree/ops/selftest.sh" || return $?
-                if [[ $(uname -s) == Linux && ${LOOM_MUTATE_CALIBRATION_ONLY:-0} != 1 ]]; then
+                if [[ $(uname -s) == Linux && ${LOOM_MUTATE_CALIBRATION_ONLY:-0} != 1 && ${LOOM_SELFTEST_WORKTREE_ONLY:-0} != 1 ]]; then
                     bash "$tree/tests/review/review-check-start.sh" && bash "$tree/tests/review/review-native.sh" && bash "$tree/tests/review/review-mail.sh"
                 fi
             fi ;;
         *) bash "$tree/ops/selftest.sh" ;;
     esac
-}
+)
 
 # Control: the unmutated copy must pass, or every "caught" below proves nothing.
-copy_tree "$base/control"
-if ! mutation_test "$base/control" >/dev/null 2>"$base/control/err"; then
-    echo "HARNESS BROKEN: the unmutated copy fails its selftest -> $(grep FAIL "$base/control/err" | tail -1)"
+copy_tree "$base/control" || { echo "HARNESS BROKEN: cannot copy control tree" >&2; exit 2; }
+if LOOM_STATE="$base/control/state" mutation_test "$base/control" >"$base/control/out" 2>"$base/control/err"; then
+    echo 'control: unmutated copy passed'
+else
+    rc=$?
+    echo "HARNESS BROKEN: the unmutated copy fails its selftest (exit $rc)" >&2
+    cat "$base/control/out" "$base/control/err" >&2
     exit 2
 fi
 
